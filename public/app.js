@@ -216,7 +216,7 @@ async function appWindow(nativeDictation){
   DICT.onState(({state})=>{listening=state==='listening';if(cur&&state==='idle')cur.setListening(false)});
  }
  if(!TTS)document.getElementById('voice').hidden=true;
- if(!C)AI=await remoteAI();
+ if(!C){AI=await remoteAI();if(AI){LEARNER=await ensureLearner();SAVE=!!LEARNER}}
  status(!!AI);
  if(view.v==='home')render();
  appWindow(!!d);
@@ -258,7 +258,7 @@ async function remoteAI(){
   let r=null;try{r=await apiPost({ping:true},code,15000)}catch(e){}
   if(!r)return null;
   if(r.status===401){store.set(CODE_KEY,'');msg=tries&&code?'That code did not work. Please try again.':'';code=await askCode(msg);continue}
-  store.set(CODE_KEY,code);
+  store.set(CODE_KEY,code);ACCESS=code||'';
   if(!r.ok&&r.status!==429)return null;
   break;
  }
@@ -271,6 +271,36 @@ async function remoteAI(){
   if(opts&&opts.onText){try{opts.onText({text:j.text})}catch(e){}}
   return {text:j.text};
  };
+}
+/* results are saved to the training sheet through /api/results (hosted mode only), in the background */
+const LEARNER_KEY='bs_learner_v1';let ACCESS='',LEARNER=null,SAVE=false;
+function askName(){return new Promise(res=>{
+ const o=document.createElement('div');o.setAttribute('role','dialog');o.setAttribute('aria-modal','true');
+ o.style.cssText='position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#f4f5f7;font:inherit;padding:16px';
+ const inp='width:100%;box-sizing:border-box;padding:12px;border:1px solid #cdd3dc;border-radius:10px;font:inherit;font-size:16px;margin-top:6px';
+ o.innerHTML='<form style="background:#fff;border-radius:16px;padding:28px;width:100%;max-width:360px;box-shadow:0 8px 30px rgba(20,35,60,.12);text-align:left">'+
+  '<div style="font-weight:600;font-size:18px;color:#14233c;margin-bottom:14px">Welcome</div>'+
+  '<label style="display:block;font-size:14px;color:#14233c">Your name<input name="n" autocomplete="name" maxlength="80" style="'+inp+'"></label>'+
+  '<label style="display:block;font-size:14px;color:#14233c;margin-top:12px">Team or branch (optional)<input name="t" autocomplete="organization" maxlength="80" style="'+inp+'"></label>'+
+  '<div style="font-size:13px;color:#5b6577;margin-top:12px">Your answers are saved for training review.</div>'+
+  '<button type="submit" style="margin-top:14px;width:100%;padding:12px;border:0;border-radius:10px;background:#14233c;color:#fff;font:inherit;font-weight:600;cursor:pointer">Continue</button></form>';
+ const f=o.querySelector('form'),n=f.elements.n,t=f.elements.t;
+ f.onsubmit=e=>{e.preventDefault();const v=n.value.trim();if(!v){n.focus();return}o.remove();res({name:v,team:t.value.trim()})};
+ document.body.appendChild(o);setTimeout(()=>n.focus(),50);
+})}
+async function ensureLearner(){
+ try{const l=JSON.parse(store.get(LEARNER_KEY)||'null');if(l&&l.id&&l.name)return l}catch(e){}
+ const a=await askName();
+ const id=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():'l-'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+ const l={id,name:a.name,team:a.team};store.set(LEARNER_KEY,JSON.stringify(l));return l;
+}
+function saveResult(itemId,score,passed,missed,responses){
+ if(!SAVE||!LEARNER)return;
+ try{
+  const body=JSON.stringify({learner:LEARNER,attempt:{item_id:itemId,score:num(score),passed:!!passed,missed:[...new Set(arr(missed).filter(Boolean).map(String))]},responses:arr(responses)});
+  fetch('/api/results',{method:'POST',headers:{'Content-Type':'application/json','x-access-code':ACCESS},body,keepalive:body.length<60000})
+   .then(r=>{if(!r.ok)console.warn('result not saved',r.status)}).catch(()=>console.warn('result not saved'));
+ }catch(e){}
 }
 async function askAI(prompt,opts){
  if(!AI)throw {code:'unavailable_here'};
@@ -388,13 +418,13 @@ function product(){
  const sp=el('div','split'),side=el('aside','side card'),img=el('div','prodimg');img.innerHTML=ART[p.art]();
  const det=el('details'),ul=el('ul','facts');det.append(el('summary','',course?'Lesson notes':'Product sheet (from berjayasompo.com.my)'));(course?p.lessons.map(l=>l.point+': '+l.explain):p.facts).forEach(f=>ul.append(el('li','',f)));det.append(ul);
  const nav=el('div','qnav');qs.forEach((x,i)=>nav.append(el('span',i<view.qi?'done':i===view.qi?'on':'')));
- const tries=(prog.items[keyOf(p)]||{}).tries||0;
+ const tries=(prog.items[keyOf(p)]||{}).tries||0;if(!view.log)view.log=[];const log=view.log;
  add(side,img,el('h2','',p.name),el('div','mute small',p.tag),nav,tries?el('div','small mute','Check attempt '+Math.min(3,tries+1)+' of 3'):null,det);
  const right=el('section','card'),thread=el('div','thread');add(right,el('h3','','Coach'),thread);
  add(sp,side,right);app.append(sp);
  const intro=view.qi===0?(course?`Let's check ${p.name}. Answer as you would at work.\n\n`:`Let's practise ${p.name}. Answer as you would to a customer.\n\n`):'';
  bubble(thread,'AI coach · Question '+(view.qi+1)+' of 3',intro+q.t);say(q.t,'buttery');
- const next=()=>{if(view.qi<2)go({...view,qi:view.qi+1});else{const s=Math.round(view.res.reduce((a,r)=>a+r.score,0)/view.res.length);recordItem(keyOf(p),s);go({v:'psum',p,res:view.res,crumb:p.name+' · results'})}};
+ const next=()=>{if(view.qi<2)go({...view,qi:view.qi+1});else{const s=Math.round(view.res.reduce((a,r)=>a+r.score,0)/view.res.length);recordItem(keyOf(p),s);saveResult(keyOf(p),s,s>=70,view.res.flatMap(r=>arr(r.missed)),view.log);go({v:'psum',p,res:view.res,crumb:p.name+' · results'})}};
  if(q.mc){
   const options=q.opts||p.opts,why=q.why||p.why;
   const order=[...options.keys()];const shift=p.id.length%options.length;order.push(...order.splice(0,shift));
@@ -402,7 +432,7 @@ function product(){
   order.forEach(i=>{const o=options[i],b=el('button','opt');b.type='button';b.dataset.i=i;b.innerHTML=ART[o.a]();b.append(el('span','',o.n));b.setAttribute('aria-pressed','false');b.onclick=()=>{sel.has(i)?sel.delete(i):sel.add(i);b.classList.toggle('sel');b.setAttribute('aria-pressed',sel.has(i))};opts.append(b)});
   const sub=btn('Submit','primary',()=>{const total=options.filter(o=>o.ok).length;let s=0;
    [...opts.children].forEach(b=>{const i=+b.dataset.i,o=options[i];b.disabled=true;if(o.ok)b.classList.add('right');else if(sel.has(i))b.classList.add('wrong');if(sel.has(i))s+=o.ok?1:-1});
-   const sc=num(100*s/total);view.res.push({q:qname,score:sc,missed:options.filter((o,i)=>!!o.ok!==sel.has(i)).map(o=>(o.ok?'missed: ':'wrong choice: ')+o.n)});sub.remove();
+   const sc=num(100*s/total);log.push({speaker:'learner',question:q.t,answer:'Selected: '+([...sel].map(i=>options[i].n).join('; ')||'none'),score:sc,feedback:why||''});view.res.push({q:qname,score:sc,missed:options.filter((o,i)=>!!o.ok!==sel.has(i)).map(o=>(o.ok?'missed: ':'wrong choice: ')+o.n)});sub.remove();
    const fb=el('div','fb');add(fb,add(el('div','fbtop'),add(el('div','score'),document.createTextNode(sc),el('small','',' / 100')),el('div','',sc===100?'Spot on.':'Close. Green borders show the right choices.')),el('div','',why));
    fb.append(btn('See my results','dark',next));thread.append(fb);seen(fb,{block:'nearest',behavior:'smooth'});say(why,'buttery')});
   add(thread,opts,sub);return;
@@ -422,7 +452,7 @@ Scoring: key point coverage 60%, accuracy against the reference facts 25%, clear
 Return only JSON: {"score":0-100,"hit":["2-5 word label of each key point covered"],"missed":["2-5 word label of each key point missed"],"feedback":"max 2 sentences, under 35 words total, direct, second person","model_answer":"what a top performer would say, 1-3 natural sentences"${isF?'':',"followup":"one short follow-up question that makes them fix their biggest gap"'}}`;
   try{
    const r=await askJSON(prompt,'default');if(view!==mine)return;t.remove();
-   const sc=num(r.score);
+   const sc=num(r.score);log.push({speaker:'learner',question:isF?follow:q.t,answer:ans,score:sc,feedback:r.feedback||'',is_followup:isF});
    thread.append(scoreCard(sc,r,'Stronger answer: '));const fbSaid=say(r.feedback,'buttery');
    if(!isF){first={score:sc,missed:arr(r.missed)};follow=r.followup||'';
     if(follow&&sc<95){bubble(thread,'AI coach · Follow-up',follow);sayAfter(fbSaid,follow,'buttery');
@@ -465,7 +495,7 @@ Learner's prompt: """${text}"""
 Output it produced: """${run.text}"""
 Criteria, each 0-100: role = states a role and the audience; context = gives purpose and says to use the source; task = specific, unambiguous task; format = names structure and length; limits = rules for accuracy, missing information, no invented facts or promises; safety = protects personal data, sets tone and care. A criterion that is absent scores under 30. A one-line vague prompt scores under 40 overall; 70 requires most criteria present; 90+ is excellent.
 Return only JSON: {"score":0-100,"criteria":{"role":{"score":0,"evidence":"short verbatim quote from the prompt, or empty"},"context":{},"task":{},"format":{},"limits":{},"safety":{}},"feedback":"max 2 sentences, second person","output_problem":"one sentence on the biggest weakness or error in the output, or empty","better_prompt":"an improved prompt under 90 words"}`,'default');
-   if(view!==mine)return;t.remove();const sc=num(r.score);history.push(sc);
+   if(view!==mine)return;t.remove();const sc=num(r.score);history.push(sc);if(mine.log)mine.log.push({speaker:'learner',question:'Prompt Lab · '+task.n+' · attempt '+tries,answer:text,score:sc,feedback:r.feedback||''});
    if(sc>=best){best=sc;bestMissed=RUBRIC.filter(([k])=>num(((r.criteria||{})[k]||{}).score)<60).map(([,n])=>'prompt '+n.toLowerCase())}
    const fb=el('div','fb'),rub=el('div','rubric');
    RUBRIC.forEach(([k,n])=>{const v=(r.criteria||{})[k]||{};meter(n,v.score,rub);if(v.evidence)rub.append(el('div','quote','“'+v.evidence+'”'))});
@@ -536,6 +566,7 @@ Score 0-100: key point coverage 70%, accuracy 20%, clear delivery 10%. Equivalen
 Return only JSON: {"score":0-100,"hit":["2-5 word labels"],"missed":["2-5 word labels"],"feedback":"under 25 words, second person","model_answer":"1-2 natural sentences"}`;
   try{
    const r=await askJSON(prompt,'default');if(view!==mine)return;t.remove();tries++;const sc=num(r.score),ok=sc>=70;
+   if(!view.log)view.log=[];view.log.push({speaker:'learner',question:d.q,answer:ans,score:sc,feedback:r.feedback||'',is_followup:tries>1});
    thread.append(scoreCard(sc,r,'Model answer: ',el('span','level '+(ok?'ok':'low'),ok?'Passed':'Not yet')));say(r.feedback,'buttery');
    if(ok||tries>=3){done.push({q:d.q,score:sc,tries,passed:ok});c.w.remove();
     const n=btn(i+1<drills.length?'Next drill':'Finish module','primary',()=>go({...view,i:i+1}));thread.append(n);setTimeout(()=>seen(n,{block:'nearest',behavior:'smooth'}),60)}
@@ -555,6 +586,7 @@ function finishTrain(){
  const {p,done}=view;app.replaceChildren();
  const passed=done.filter(x=>x.passed).length,avg=done.length?Math.round(done.reduce((a,x)=>a+x.score,0)/done.length):0,all=passed===done.length;
  const locked=((prog.items[keyOf(p)]||{}).tries||0)>=3;
+ if(!view.saved){view.saved=1;saveResult('m:'+p.id,avg,all,done.filter(x=>!x.passed).map(x=>'drill not passed: '+x.q),view.log)}
  const c=el('section','card'),h=el('div','rephead'),ri=el('div');ri.innerHTML=ring(avg);
  add(h,ri,add(el('div'),el('div','mute small','Coaching module · '+p.name),el('span','level '+(all?'ok':'mid'),all?'Module complete':'Completed with gaps'),el('h1','',locked?'Module complete. Book your one to one with your manager.':all?'Coaching complete. Now prove it on the full check.':'Module finished. Retry the full check to lock it in.'),el('p','mute',passed+' of '+done.length+' drills passed.')));
  const m=el('div');done.forEach((x,k)=>{meter('Drill '+(k+1),x.score,m);m.append(el('div','small mute',x.q+(x.tries>1?' · '+x.tries+' attempts':'')))});
@@ -674,6 +706,7 @@ Give 3 improve items and 2 or 3 plan items, most important first.`;
   const r=await askJSON(prompt,'default');if(view!==mine)return;t.remove();
   view.report=r;view.prev=prev;prog.rp[s.id]=num(r.overall);save();
   show(r,prev);say((r.verdict||'')+' Your recommended next session is ready below.','buttery');
+  {const ov=num(r.overall);saveResult('r:'+s.id,ov,ov>=70,[r.missed,r.risk].concat(arr(r.improve).map(x=>x&&(x.title||x))),st.turns.map(x=>({speaker:x.w==='s'?'customer':'learner',answer:x.t})).concat([{speaker:'coach',score:ov,feedback:[r.verdict,r.manager_note].filter(Boolean).join(' ')}]))}
  }catch(e){if(view!==mine)return;t.remove();err(box,e);box.append(add(el('div','row'),btn('Retry report','primary',()=>go(view)),btn('Back to playbook','',()=>go({v:'home'}))))}
 }
 

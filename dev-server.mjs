@@ -1,10 +1,11 @@
-// Local test server: serves public/ and runs netlify/functions/chat.mjs at /api/chat.
+// Local test server: serves public/, runs netlify/functions/chat.mjs at /api/chat and results.mjs at /api/results.
 // Run:  node --env-file=.env dev-server.mjs   then open http://localhost:8888
 // MOCK=1 answers without calling any AI (checks wiring only).
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, normalize } from 'node:path';
 import chat from './netlify/functions/chat.mjs';
+import results from './netlify/functions/results.mjs';
 
 const PORT = Number(process.env.PORT) || 8888;
 const ROOT = join(import.meta.dirname, 'public');
@@ -13,6 +14,12 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/api/results') {
+      const chunks = []; for await (const c of req) chunks.push(c);
+      const out = await results(new Request('http://localhost' + req.url, { method: req.method, headers: req.headers, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined }));
+      res.writeHead(out.status, Object.fromEntries(out.headers));
+      return res.end(Buffer.from(await out.arrayBuffer()));
+    }
     if (url.pathname === '/api/chat') {
       const chunks = []; for await (const c of req) chunks.push(c);
       const body = Buffer.concat(chunks);
